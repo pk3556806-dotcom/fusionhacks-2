@@ -46,12 +46,60 @@ export default function HackathonDetail() {
   const registerMutation = useMutation({
     mutationFn: async () => {
       if (hackathon?.registrationFee && hackathon.registrationFee > 0) {
-        // Redirect to payment
+        // Create order and open Razorpay checkout
         const response = await apiRequest("POST", "/api/checkout", {
           hackathonId: hackathon.id,
         });
         const data = await response.json();
-        window.location.href = data.url;
+        
+        // Load Razorpay script
+        const script = document.createElement('script');
+        script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+        document.body.appendChild(script);
+        
+        script.onload = () => {
+          const options = {
+            key: data.keyId,
+            amount: Math.round(data.amount * 100),
+            currency: 'INR',
+            name: 'FusionHackLabs',
+            description: `${hackathon.title} Registration`,
+            order_id: data.orderId,
+            handler: async (response: any) => {
+              try {
+                // Send webhook callback
+                await apiRequest("POST", "/api/razorpay/webhook", {
+                  orderId: data.orderId,
+                  paymentId: response.razorpay_payment_id,
+                  signature: response.razorpay_signature,
+                });
+                
+                queryClient.invalidateQueries({ queryKey: ["/api/hackathons", hackathonId, "registered"] });
+                queryClient.invalidateQueries({ queryKey: ["/api/registrations/my"] });
+                toast({
+                  title: "Success!",
+                  description: "Payment successful! You're registered for this hackathon",
+                });
+              } catch (error) {
+                toast({
+                  title: "Error",
+                  description: "Payment verified but registration failed",
+                  variant: "destructive",
+                });
+              }
+            },
+            prefill: {
+              name: '',
+              email: '',
+            },
+            theme: {
+              color: '#3b82f6',
+            },
+          };
+          
+          const rzp = new (window as any).Razorpay(options);
+          rzp.open();
+        };
       } else {
         // Free registration
         await apiRequest("POST", "/api/registrations", {
@@ -153,13 +201,13 @@ export default function HackathonDetail() {
               data-testid="button-register"
             >
               {registerMutation.isPending ? "Registering..." : 
-               hackathon.registrationFee > 0 ? `Register - $${(hackathon.registrationFee / 100).toFixed(2)}` : "Register Free"}
+               hackathon.registrationFee > 0 ? `Register - ₹${hackathon.registrationFee}` : "Register Free"}
             </Button>
           )}
 
           {isRegistered?.registered && (
-            <Badge variant="default" className="text-base px-4 py-2">
-              ✓ Registered
+            <Badge variant="default" className="text-base px-4 py-2" data-testid="badge-registered">
+              Registered
             </Badge>
           )}
 

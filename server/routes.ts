@@ -3,64 +3,50 @@ import { createServer, type Server } from "http";
 import express from "express";
 import { storage } from "./storage";
 import { setupAuth, isAuthenticated } from "./replitAuth";
-import { stripeService } from "./stripeService";
-import { WebhookHandlers } from "./webhookHandlers";
-import { runMigrations } from 'stripe-replit-sync';
-import { getStripeSync } from "./stripeClient";
+import { razorpayService } from "./razorpayService";
 
 export async function registerRoutes(app: Express): Promise<Server> {
-  // Initialize Stripe
-  const databaseUrl = process.env.DATABASE_URL;
-  if (databaseUrl) {
+  // Razorpay webhook route
+  app.post('/api/razorpay/webhook', express.json(), async (req, res) => {
     try {
-      console.log('Initializing Stripe schema...');
-      await runMigrations({ databaseUrl, schema: 'stripe' });
-      console.log('Stripe schema ready');
+      const { orderId, paymentId, signature } = req.body;
 
-      const stripeSync = await getStripeSync();
-      console.log('Setting up managed webhook...');
-      const webhookBaseUrl = `https://${process.env.REPLIT_DOMAINS?.split(',')[0]}`;
-      const { webhook, uuid } = await stripeSync.findOrCreateManagedWebhook(
-        `${webhookBaseUrl}/api/stripe/webhook`,
-        { enabled_events: ['*'], description: 'Managed webhook for Stripe sync' }
-      );
-      console.log(`Webhook configured: ${webhook.url} (UUID: ${uuid})`);
-
-      // Start syncing backfill in the background
-      stripeSync.syncBackfill()
-        .then(() => console.log('Stripe data synced'))
-        .catch((err: Error) => console.error('Error syncing Stripe data:', err));
-    } catch (error) {
-      console.error('Failed to initialize Stripe:', error);
-    }
-  }
-
-  // Register Stripe webhook route BEFORE express.json()
-  app.post(
-    '/api/stripe/webhook/:uuid',
-    express.raw({ type: 'application/json' }),
-    async (req, res) => {
-      const signature = req.headers['stripe-signature'];
-      if (!signature) {
-        return res.status(400).json({ error: 'Missing stripe-signature' });
+      if (!orderId || !paymentId || !signature) {
+        return res.status(400).json({ error: 'Missing required fields' });
       }
 
-      try {
-        const sig = Array.isArray(signature) ? signature[0] : signature;
-        if (!Buffer.isBuffer(req.body)) {
-          console.error('STRIPE WEBHOOK ERROR: req.body is not a Buffer');
-          return res.status(500).json({ error: 'Webhook processing error' });
-        }
+      // Verify payment signature
+      const isValid = await razorpayService.verifyPayment(orderId, paymentId, signature);
 
-        const { uuid } = req.params;
-        await WebhookHandlers.processWebhook(req.body as Buffer, sig, uuid);
-        res.status(200).json({ received: true });
-      } catch (error: any) {
-        console.error('Webhook error:', error.message);
-        res.status(400).json({ error: 'Webhook processing error' });
+      if (!isValid) {
+        console.error('Invalid payment signature');
+        return res.status(400).json({ error: 'Invalid signature' });
       }
+
+      // Fetch payment details to get userId and hackathonId
+      const payment = await razorpayService.fetchPayment(paymentId);
+      const { hackathonId, userId } = payment.notes || {};
+
+      if (!hackathonId || !userId) {
+        return res.status(400).json({ error: 'Missing hackathon or user ID' });
+      }
+
+      // Update registration to completed
+      const registration = await storage.getUserHackathonRegistration(userId, hackathonId);
+      if (registration) {
+        await storage.updateRegistrationPayment(
+          registration.id,
+          'completed',
+          paymentId
+        );
+      }
+
+      res.status(200).json({ received: true });
+    } catch (error: any) {
+      console.error('Webhook error:', error.message);
+      res.status(400).json({ error: 'Webhook processing error' });
     }
-  );
+  });
 
   // Auth middleware
   await setupAuth(app);
@@ -342,25 +328,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ message: "Hackathon not found" });
       }
       
-      if (!hackathon.stripePriceId) {
-        return res.status(400).json({ message: "This hackathon does not have a price configured" });
+      if (hackathon.registrationFee <= 0) {
+        // Free hackathon - directly create completed registration
+        await storage.createRegistration({
+          userId,
+          hackathonId,
+          paymentStatus: "completed",
+        });
+        return res.json({ free: true });
       }
       
-      // Create or get customer
-      let customerId = user.stripeCustomerId;
-      if (!customerId) {
-        const customer = await stripeService.createCustomer(user.email!, userId);
-        await storage.updateUserProfile(userId, { stripeCustomerId: customer.id });
-        customerId = customer.id;
-      }
-      
-      // Create checkout session
-      const session = await stripeService.createCheckoutSession(
-        customerId,
+      // Create Razorpay order
+      const order = await razorpayService.createOrder(
+        hackathon.registrationFee,
         hackathonId,
-        hackathon.stripePriceId,
-        `${req.protocol}://${req.get('host')}/hackathons/${hackathonId}`,
-        `${req.protocol}://${req.get('host')}/hackathons/${hackathonId}`
+        userId,
+        user.email!
       );
       
       // Create pending registration
@@ -370,10 +353,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
         paymentStatus: "pending",
       });
       
-      res.json({ url: session.url });
+      res.json({ 
+        orderId: order.id,
+        amount: hackathon.registrationFee,
+        keyId: process.env.RAZORPAY_KEY_ID
+      });
     } catch (error) {
-      console.error("Error creating checkout:", error);
-      res.status(500).json({ message: "Failed to create checkout" });
+      console.error("Error creating order:", error);
+      res.status(500).json({ message: "Failed to create order" });
     }
   });
 
