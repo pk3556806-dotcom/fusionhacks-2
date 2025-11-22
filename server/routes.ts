@@ -1,11 +1,41 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
 import express from "express";
+import passport from "passport";
+import session from "express-session";
+import connectPg from "connect-pg-simple";
 import { storage } from "./storage";
 import { setupAuth, isAuthenticated } from "./replitAuth";
 import { razorpayService } from "./razorpayService";
+import { setupGoogleAuth, isGoogleAuthenticated } from "./googleAuth";
 
 export async function registerRoutes(app: Express): Promise<Server> {
+  // Session configuration
+  const sessionTtl = 7 * 24 * 60 * 60 * 1000; // 1 week
+  const pgStore = connectPg(session);
+  const sessionStore = new pgStore({
+    conString: process.env.DATABASE_URL,
+    createTableIfMissing: false,
+    ttl: sessionTtl,
+    tableName: "sessions",
+  });
+
+  app.set("trust proxy", 1);
+  app.use(session({
+    secret: process.env.SESSION_SECRET!,
+    store: sessionStore,
+    resave: false,
+    saveUninitialized: false,
+    cookie: {
+      httpOnly: true,
+      secure: true,
+      maxAge: sessionTtl,
+    },
+  }));
+
+  app.use(passport.initialize());
+  app.use(passport.session());
+
   // Razorpay webhook route
   app.post('/api/razorpay/webhook', express.json(), async (req, res) => {
     try {
@@ -51,10 +81,31 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Auth middleware
   await setupAuth(app);
 
+  // Setup Google OAuth
+  try {
+    await setupGoogleAuth(app);
+  } catch (error) {
+    console.error("Google OAuth not configured:", error);
+  }
+
+  // Combined auth check - works with both Replit Auth and Google Auth
+  const isAuthenticatedCombined = (req: any, res: any, next: any) => {
+    if (req.isAuthenticated()) {
+      return next();
+    }
+    if (req.user?.claims?.sub) {
+      return next();
+    }
+    return res.status(401).json({ message: "Unauthorized" });
+  };
+
   // Auth routes
-  app.get('/api/auth/user', isAuthenticated, async (req: any, res) => {
+  app.get('/api/auth/user', isAuthenticatedCombined, async (req: any, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.user?.id || req.user?.claims?.sub;
+      if (!userId) {
+        return res.status(401).json({ message: "User not found" });
+      }
       const user = await storage.getUser(userId);
       res.json(user);
     } catch (error) {
@@ -64,9 +115,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Profile routes
-  app.put('/api/profile', isAuthenticated, async (req: any, res) => {
+  app.put('/api/profile', isAuthenticatedCombined, async (req: any, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.user?.id || req.user?.claims?.sub;
+      if (!userId) {
+        return res.status(401).json({ message: "User not found" });
+      }
       const { bio, github, linkedin, skills } = req.body;
       
       const user = await storage.updateUserProfile(userId, {
@@ -84,7 +138,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Hackathon routes
-  app.get('/api/hackathons', isAuthenticated, async (req, res) => {
+  app.get('/api/hackathons', isAuthenticatedCombined, async (req, res) => {
     try {
       const { status } = req.query;
       
@@ -101,7 +155,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get('/api/hackathons/:id', isAuthenticated, async (req, res) => {
+  app.get('/api/hackathons/:id', isAuthenticatedCombined, async (req, res) => {
     try {
       const { id } = req.params;
       const hackathon = await storage.getHackathon(id);
@@ -117,10 +171,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get('/api/hackathons/:id/registered', isAuthenticated, async (req: any, res) => {
+  app.get('/api/hackathons/:id/registered', isAuthenticatedCombined, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const userId = req.user.claims.sub;
+      const userId = req.user?.id || req.user?.claims?.sub;
       
       const registration = await storage.getUserHackathonRegistration(userId, id);
       res.json({ registered: !!registration });
@@ -131,9 +185,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Registration routes
-  app.post('/api/registrations', isAuthenticated, async (req: any, res) => {
+  app.post('/api/registrations', isAuthenticatedCombined, async (req: any, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.user?.id || req.user?.claims?.sub;
       const { hackathonId } = req.body;
       
       if (!hackathonId) {
@@ -165,9 +219,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get('/api/registrations/my', isAuthenticated, async (req: any, res) => {
+  app.get('/api/registrations/my', isAuthenticatedCombined, async (req: any, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.user?.id || req.user?.claims?.sub;
       const registrations = await storage.getRegistrationsByUser(userId);
       
       // Fetch hackathon details for each registration
@@ -186,9 +240,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Team routes
-  app.post('/api/teams', isAuthenticated, async (req: any, res) => {
+  app.post('/api/teams', isAuthenticatedCombined, async (req: any, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.user?.id || req.user?.claims?.sub;
       const { name, hackathonId } = req.body;
       
       if (!name || !hackathonId) {
@@ -209,9 +263,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get('/api/teams/my', isAuthenticated, async (req: any, res) => {
+  app.get('/api/teams/my', isAuthenticatedCombined, async (req: any, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.user?.id || req.user?.claims?.sub;
       const teams = await storage.getTeamsByUser(userId);
       
       // Fetch hackathon details for each team
@@ -229,9 +283,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post('/api/teams/:id/submit', isAuthenticated, async (req: any, res) => {
+  app.post('/api/teams/:id/submit', isAuthenticatedCombined, async (req: any, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.user?.id || req.user?.claims?.sub;
       const { id } = req.params;
       const { projectTitle, projectDescription, githubUrl, demoUrl, videoUrl } = req.body;
       
@@ -265,9 +319,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Notification routes
-  app.get('/api/notifications', isAuthenticated, async (req: any, res) => {
+  app.get('/api/notifications', isAuthenticatedCombined, async (req: any, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.user?.id || req.user?.claims?.sub;
       const notifications = await storage.getUserNotifications(userId);
       res.json(notifications);
     } catch (error) {
@@ -276,7 +330,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post('/api/notifications/:id/read', isAuthenticated, async (req: any, res) => {
+  app.post('/api/notifications/:id/read', isAuthenticatedCombined, async (req: any, res) => {
     try {
       const { id } = req.params;
       const notification = await storage.markNotificationRead(id);
@@ -288,7 +342,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Leaderboard routes
-  app.get('/api/leaderboard', isAuthenticated, async (req, res) => {
+  app.get('/api/leaderboard', isAuthenticatedCombined, async (req, res) => {
     try {
       const teams = await storage.getTopTeams(50);
       
@@ -309,9 +363,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Payment routes
-  app.post('/api/checkout', isAuthenticated, async (req: any, res) => {
+  app.post('/api/checkout', isAuthenticatedCombined, async (req: any, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.user?.id || req.user?.claims?.sub;
       const { hackathonId } = req.body;
       
       if (!hackathonId) {
@@ -365,9 +419,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Admin routes
-  app.post('/api/admin/hackathons', isAuthenticated, async (req: any, res) => {
+  app.post('/api/admin/hackathons', isAuthenticatedCombined, async (req: any, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.user?.id || req.user?.claims?.sub;
       const user = await storage.getUser(userId);
       
       if (!user?.isAdmin) {
@@ -410,9 +464,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get('/api/admin/hackathons', isAuthenticated, async (req: any, res) => {
+  app.get('/api/admin/hackathons', isAuthenticatedCombined, async (req: any, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.user?.id || req.user?.claims?.sub;
       const user = await storage.getUser(userId);
       
       if (!user?.isAdmin) {
@@ -427,9 +481,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get('/api/admin/registrations', isAuthenticated, async (req: any, res) => {
+  app.get('/api/admin/registrations', isAuthenticatedCombined, async (req: any, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.user?.id || req.user?.claims?.sub;
       const user = await storage.getUser(userId);
       
       if (!user?.isAdmin) {

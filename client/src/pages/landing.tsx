@@ -34,14 +34,14 @@ export default function Landing() {
             Join developers, designers, and creators from around the world to build, compete, and innovate
           </p>
           
-          <div className="flex gap-4 justify-center flex-wrap">
+          <div className="flex gap-4 justify-center flex-wrap flex-col sm:flex-row">
             <Button 
               size="lg" 
               className="px-8 py-6 text-lg backdrop-blur-md bg-white/20 border border-white/30 text-white hover-elevate active-elevate-2"
-              onClick={() => window.location.href = "/api/login"}
+              onClick={() => window.location.href = "/api/auth/google"}
               data-testid="button-register-hero"
             >
-              Register Now
+              Register with Google
             </Button>
             <Button 
               size="lg" 
@@ -50,7 +50,7 @@ export default function Landing() {
               onClick={() => window.location.href = "/api/login"}
               data-testid="button-login-hero"
             >
-              Login
+              Login with Replit
             </Button>
           </div>
 
@@ -194,14 +194,14 @@ export default function Landing() {
           <p className="text-xl text-white/90 mb-8">
             Join thousands of innovators and start building the future today
           </p>
-          <div className="flex gap-4 justify-center flex-wrap">
+          <div className="flex gap-4 justify-center flex-wrap flex-col sm:flex-row">
             <Button 
               size="lg" 
               className="px-8 py-6 text-lg bg-white text-primary hover-elevate active-elevate-2"
-              onClick={() => window.location.href = "/api/login"}
+              onClick={() => window.location.href = "/api/auth/google"}
               data-testid="button-register-cta"
             >
-              Register Now
+              Register with Google
             </Button>
             <Button 
               size="lg" 
@@ -210,7 +210,7 @@ export default function Landing() {
               onClick={() => window.location.href = "/api/login"}
               data-testid="button-login-cta"
             >
-              Login
+              Login with Replit
             </Button>
           </div>
         </div>
