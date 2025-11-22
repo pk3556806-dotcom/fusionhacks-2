@@ -6,10 +6,18 @@ import { storage } from "./storage";
 export async function setupGoogleAuth(app: Express) {
   const clientID = process.env.GOOGLE_CLIENT_ID;
   const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
-  const callbackURL = process.env.GOOGLE_CALLBACK_URL || "http://localhost:5000/api/auth/google/callback";
 
   if (!clientID || !clientSecret) {
     throw new Error("Google OAuth credentials not configured");
+  }
+
+  // Determine callback URL based on environment
+  let callbackURL: string;
+  if (process.env.REPLIT_DOMAINS) {
+    const domain = process.env.REPLIT_DOMAINS.split(',')[0].trim();
+    callbackURL = `https://${domain}/api/auth/google/callback`;
+  } else {
+    callbackURL = "http://localhost:5000/api/auth/google/callback";
   }
 
   passport.use(
@@ -18,9 +26,8 @@ export async function setupGoogleAuth(app: Express) {
         clientID,
         clientSecret,
         callbackURL,
-        passReqToCallback: true,
       },
-      async (req, accessToken, refreshToken, profile, done) => {
+      async (accessToken, refreshToken, profile, done) => {
         try {
           const email = profile.emails?.[0]?.value;
           const firstName = profile.name?.givenName || "";
@@ -36,8 +43,13 @@ export async function setupGoogleAuth(app: Express) {
             profileImageUrl,
           });
 
+          // Return user with both id and claims for compatibility
           done(null, {
             id: user.id,
+            claims: {
+              sub: user.id,
+              email: user.email,
+            },
             email: user.email,
             firstName: user.firstName,
             lastName: user.lastName,
@@ -49,14 +61,6 @@ export async function setupGoogleAuth(app: Express) {
       }
     )
   );
-
-  passport.serializeUser((user: any, cb) => {
-    cb(null, user);
-  });
-
-  passport.deserializeUser((user: any, cb) => {
-    cb(null, user);
-  });
 
   app.get(
     "/api/auth/google",
@@ -75,16 +79,6 @@ export async function setupGoogleAuth(app: Express) {
       res.redirect("/");
     }
   );
-
-  app.get("/api/logout", (req, res) => {
-    req.logout((err) => {
-      if (err) {
-        res.status(500).json({ message: "Logout failed" });
-        return;
-      }
-      res.redirect("/");
-    });
-  });
 }
 
 export const isGoogleAuthenticated: RequestHandler = (req, res, next) => {

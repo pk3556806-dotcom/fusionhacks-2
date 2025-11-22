@@ -10,32 +10,6 @@ import { razorpayService } from "./razorpayService";
 import { setupGoogleAuth, isGoogleAuthenticated } from "./googleAuth";
 
 export async function registerRoutes(app: Express): Promise<Server> {
-  // Session configuration
-  const sessionTtl = 7 * 24 * 60 * 60 * 1000; // 1 week
-  const pgStore = connectPg(session);
-  const sessionStore = new pgStore({
-    conString: process.env.DATABASE_URL,
-    createTableIfMissing: false,
-    ttl: sessionTtl,
-    tableName: "sessions",
-  });
-
-  app.set("trust proxy", 1);
-  app.use(session({
-    secret: process.env.SESSION_SECRET!,
-    store: sessionStore,
-    resave: false,
-    saveUninitialized: false,
-    cookie: {
-      httpOnly: true,
-      secure: true,
-      maxAge: sessionTtl,
-    },
-  }));
-
-  app.use(passport.initialize());
-  app.use(passport.session());
-
   // Razorpay webhook route
   app.post('/api/razorpay/webhook', express.json(), async (req, res) => {
     try {
@@ -78,10 +52,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Auth middleware
+  // Setup Replit Auth (includes session setup and passport)
   await setupAuth(app);
 
-  // Setup Google OAuth
+  // Setup Google OAuth (uses same session store from setupAuth)
   try {
     await setupGoogleAuth(app);
   } catch (error) {
