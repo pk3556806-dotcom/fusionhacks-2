@@ -3,13 +3,36 @@ import { createServer, type Server } from "http";
 import express from "express";
 import passport from "passport";
 import session from "express-session";
-import connectPg from "connect-pg-simple";
-import { storage } from "./storage";
+import MongoStore from "connect-mongo";
+import { connectToMongo } from "./mongoDb";
+import { mongoStorage } from "./mongoStorage";
 import { setupAuth, isAuthenticated } from "./replitAuth";
 import { razorpayService } from "./razorpayService";
 import { setupGoogleAuth, isGoogleAuthenticated } from "./googleAuth";
 
 export async function registerRoutes(app: Express): Promise<Server> {
+  // Connect to MongoDB
+  await connectToMongo();
+
+  // Session configuration for MongoDB
+  app.set("trust proxy", 1);
+  app.use(session({
+    secret: process.env.SESSION_SECRET!,
+    store: new MongoStore({
+      mongoUrl: process.env.MONGODB_URI || 'mongodb://localhost:27017/fusionhacklabs',
+    }),
+    resave: false,
+    saveUninitialized: false,
+    cookie: {
+      httpOnly: true,
+      secure: true,
+      maxAge: 7 * 24 * 60 * 60 * 1000,
+    },
+  }));
+
+  app.use(passport.initialize());
+  app.use(passport.session());
+
   // Razorpay webhook route
   app.post('/api/razorpay/webhook', express.json(), async (req, res) => {
     try {
@@ -36,9 +59,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       // Update registration to completed
-      const registration = await storage.getUserHackathonRegistration(userId, hackathonId);
+      const registration = await mongoStorage.getUserHackathonRegistration(userId, hackathonId);
       if (registration) {
-        await storage.updateRegistrationPayment(
+        await mongoStorage.updateRegistrationPayment(
           registration.id,
           'completed',
           paymentId
@@ -52,10 +75,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Setup Replit Auth (includes session setup and passport)
-  await setupAuth(app);
+  // Setup Replit Auth
+  try {
+    await setupAuth(app);
+  } catch (error) {
+    console.log("Replit Auth not available, falling back to Google OAuth");
+  }
 
-  // Setup Google OAuth (uses same session store from setupAuth)
+  // Setup Google OAuth
   try {
     await setupGoogleAuth(app);
   } catch (error) {
@@ -80,7 +107,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!userId) {
         return res.status(401).json({ message: "User not found" });
       }
-      const user = await storage.getUser(userId);
+      const user = await mongoStorage.getUser(userId);
       res.json(user);
     } catch (error) {
       console.error("Error fetching user:", error);
@@ -97,7 +124,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       const { bio, github, linkedin, skills } = req.body;
       
-      const user = await storage.updateUserProfile(userId, {
+      const user = await mongoStorage.updateUserProfile(userId, {
         bio,
         github,
         linkedin,
@@ -117,11 +144,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { status } = req.query;
       
       if (status === 'upcoming') {
-        const hackathons = await storage.getUpcomingHackathons();
+        const hackathons = await mongoStorage.getUpcomingHackathons();
         return res.json(hackathons);
       }
       
-      const hackathons = await storage.getAllHackathons();
+      const hackathons = await mongoStorage.getAllHackathons();
       res.json(hackathons);
     } catch (error) {
       console.error("Error fetching hackathons:", error);
@@ -132,7 +159,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get('/api/hackathons/:id', isAuthenticatedCombined, async (req, res) => {
     try {
       const { id } = req.params;
-      const hackathon = await storage.getHackathon(id);
+      const hackathon = await mongoStorage.getHackathon(id);
       
       if (!hackathon) {
         return res.status(404).json({ message: "Hackathon not found" });
@@ -150,7 +177,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { id } = req.params;
       const userId = req.user?.id || req.user?.claims?.sub;
       
-      const registration = await storage.getUserHackathonRegistration(userId, id);
+      const registration = await mongoStorage.getUserHackathonRegistration(userId, id);
       res.json({ registered: !!registration });
     } catch (error) {
       console.error("Error checking registration:", error);
@@ -169,18 +196,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       
       // Check if already registered
-      const existing = await storage.getUserHackathonRegistration(userId, hackathonId);
+      const existing = await mongoStorage.getUserHackathonRegistration(userId, hackathonId);
       if (existing) {
         return res.status(400).json({ message: "Already registered for this hackathon" });
       }
       
-      const hackathon = await storage.getHackathon(hackathonId);
+      const hackathon = await mongoStorage.getHackathon(hackathonId);
       if (!hackathon) {
         return res.status(404).json({ message: "Hackathon not found" });
       }
       
       // Free registration
-      const registration = await storage.createRegistration({
+      const registration = await mongoStorage.createRegistration({
         userId,
         hackathonId,
         paymentStatus: hackathon.registrationFee > 0 ? "pending" : "completed",
@@ -196,12 +223,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get('/api/registrations/my', isAuthenticatedCombined, async (req: any, res) => {
     try {
       const userId = req.user?.id || req.user?.claims?.sub;
-      const registrations = await storage.getRegistrationsByUser(userId);
+      const registrations = await mongoStorage.getRegistrationsByUser(userId);
       
       // Fetch hackathon details for each registration
       const withHackathons = await Promise.all(
         registrations.map(async (reg) => {
-          const hackathon = await storage.getHackathon(reg.hackathonId);
+          const hackathon = await mongoStorage.getHackathon(reg.hackathonId);
           return { ...reg, hackathon };
         })
       );
@@ -223,7 +250,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "Name and hackathon ID required" });
       }
       
-      const team = await storage.createTeam({
+      const team = await mongoStorage.createTeam({
         name,
         hackathonId,
         leaderId: userId,
@@ -240,12 +267,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get('/api/teams/my', isAuthenticatedCombined, async (req: any, res) => {
     try {
       const userId = req.user?.id || req.user?.claims?.sub;
-      const teams = await storage.getTeamsByUser(userId);
+      const teams = await mongoStorage.getTeamsByUser(userId);
       
       // Fetch hackathon details for each team
       const withHackathons = await Promise.all(
         teams.map(async (team) => {
-          const hackathon = await storage.getHackathon(team.hackathonId);
+          const hackathon = await mongoStorage.getHackathon(team.hackathonId);
           return { ...team, hackathon };
         })
       );
@@ -267,7 +294,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "Project title and description required" });
       }
       
-      const team = await storage.getTeam(id);
+      const team = await mongoStorage.getTeam(id);
       if (!team) {
         return res.status(404).json({ message: "Team not found" });
       }
@@ -277,7 +304,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ message: "Only team leader can submit project" });
       }
       
-      const updatedTeam = await storage.updateTeamSubmission(id, {
+      const updatedTeam = await mongoStorage.updateTeamSubmission(id, {
         projectTitle,
         projectDescription,
         githubUrl,
@@ -296,7 +323,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get('/api/notifications', isAuthenticatedCombined, async (req: any, res) => {
     try {
       const userId = req.user?.id || req.user?.claims?.sub;
-      const notifications = await storage.getUserNotifications(userId);
+      const notifications = await mongoStorage.getUserNotifications(userId);
       res.json(notifications);
     } catch (error) {
       console.error("Error fetching notifications:", error);
@@ -307,7 +334,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post('/api/notifications/:id/read', isAuthenticatedCombined, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const notification = await storage.markNotificationRead(id);
+      const notification = await mongoStorage.markNotificationRead(id);
       res.json(notification);
     } catch (error) {
       console.error("Error marking notification read:", error);
@@ -318,13 +345,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Leaderboard routes
   app.get('/api/leaderboard', isAuthenticatedCombined, async (req, res) => {
     try {
-      const teams = await storage.getTopTeams(50);
+      const teams = await mongoStorage.getTopTeams(50);
       
       // Fetch hackathon and leader details for each team
       const withDetails = await Promise.all(
         teams.map(async (team) => {
-          const hackathon = await storage.getHackathon(team.hackathonId);
-          const leader = await storage.getUser(team.leaderId);
+          const hackathon = await mongoStorage.getHackathon(team.hackathonId);
+          const leader = await mongoStorage.getUser(team.leaderId);
           return { ...team, hackathon, leader };
         })
       );
@@ -346,19 +373,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "Hackathon ID required" });
       }
       
-      const user = await storage.getUser(userId);
+      const user = await mongoStorage.getUser(userId);
       if (!user) {
         return res.status(404).json({ message: "User not found" });
       }
       
-      const hackathon = await storage.getHackathon(hackathonId);
+      const hackathon = await mongoStorage.getHackathon(hackathonId);
       if (!hackathon) {
         return res.status(404).json({ message: "Hackathon not found" });
       }
       
       if (hackathon.registrationFee <= 0) {
         // Free hackathon - directly create completed registration
-        await storage.createRegistration({
+        await mongoStorage.createRegistration({
           userId,
           hackathonId,
           paymentStatus: "completed",
@@ -375,7 +402,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       );
       
       // Create pending registration
-      await storage.createRegistration({
+      await mongoStorage.createRegistration({
         userId,
         hackathonId,
         paymentStatus: "pending",
@@ -396,7 +423,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post('/api/admin/hackathons', isAuthenticatedCombined, async (req: any, res) => {
     try {
       const userId = req.user?.id || req.user?.claims?.sub;
-      const user = await storage.getUser(userId);
+      const user = await mongoStorage.getUser(userId);
       
       if (!user?.isAdmin) {
         return res.status(403).json({ message: "Admin access required" });
@@ -418,7 +445,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "Missing required fields" });
       }
       
-      const hackathon = await storage.createHackathon({
+      const hackathon = await mongoStorage.createHackathon({
         title,
         description,
         startDate: new Date(startDate),
@@ -441,13 +468,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get('/api/admin/hackathons', isAuthenticatedCombined, async (req: any, res) => {
     try {
       const userId = req.user?.id || req.user?.claims?.sub;
-      const user = await storage.getUser(userId);
+      const user = await mongoStorage.getUser(userId);
       
       if (!user?.isAdmin) {
         return res.status(403).json({ message: "Admin access required" });
       }
       
-      const hackathons = await storage.getAllHackathons();
+      const hackathons = await mongoStorage.getAllHackathons();
       res.json(hackathons);
     } catch (error) {
       console.error("Error fetching hackathons:", error);
@@ -458,19 +485,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get('/api/admin/registrations', isAuthenticatedCombined, async (req: any, res) => {
     try {
       const userId = req.user?.id || req.user?.claims?.sub;
-      const user = await storage.getUser(userId);
+      const user = await mongoStorage.getUser(userId);
       
       if (!user?.isAdmin) {
         return res.status(403).json({ message: "Admin access required" });
       }
       
-      const registrations = await storage.getAllRegistrations();
+      const registrations = await mongoStorage.getAllRegistrations();
       
       // Fetch user and hackathon details
       const withDetails = await Promise.all(
         registrations.map(async (reg) => {
-          const user = await storage.getUser(reg.userId);
-          const hackathon = await storage.getHackathon(reg.hackathonId);
+          const user = await mongoStorage.getUser(reg.userId);
+          const hackathon = await mongoStorage.getHackathon(reg.hackathonId);
           return { ...reg, user, hackathon };
         })
       );
