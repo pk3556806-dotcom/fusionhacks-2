@@ -12,7 +12,7 @@ import { Calendar, DollarSign, Users, Trophy, Clock, FileText, ArrowLeft } from 
 import { Link } from "wouter";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { isUnauthorizedError } from "@/lib/authUtils";
-import type { Hackathon } from "@shared/schema";
+import type { Hackathon } from "@shared/types";
 
 export default function HackathonDetail() {
   const { toast } = useToast();
@@ -28,7 +28,7 @@ export default function HackathonDetail() {
         variant: "destructive",
       });
       setTimeout(() => {
-        window.location.href = "/api/login";
+        window.location.href = "/api/auth/google";
       }, 500);
     }
   }, [isAuthenticated, authLoading, toast]);

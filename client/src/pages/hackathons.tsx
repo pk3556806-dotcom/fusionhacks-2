@@ -9,7 +9,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Input } from "@/components/ui/input";
 import { Calendar, DollarSign, Users, Search, Trophy } from "lucide-react";
 import { Link } from "wouter";
-import type { Hackathon } from "@shared/schema";
+import type { Hackathon } from "@shared/types";
 import { useState } from "react";
 
 export default function Hackathons() {

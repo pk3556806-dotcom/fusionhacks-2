@@ -16,6 +16,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // Session configuration for MongoDB
   app.set("trust proxy", 1);
+  const isSecureCookie = process.env.NODE_ENV === 'production' || process.env.FORCE_SECURE_COOKIE === '1';
   app.use(session({
     secret: process.env.SESSION_SECRET!,
     store: new MongoStore({
@@ -25,13 +26,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
     saveUninitialized: false,
     cookie: {
       httpOnly: true,
-      secure: true,
+      secure: isSecureCookie,
       maxAge: 7 * 24 * 60 * 60 * 1000,
     },
   }));
 
   app.use(passport.initialize());
   app.use(passport.session());
+
+  if (process.env.DEV_BYPASS_AUTH === '1') {
+    app.use(async (req: any, _res, next) => {
+      const uid = process.env.DEV_FAKE_USER_ID || 'dev_user';
+      const user = await mongoStorage.upsertUser({ id: uid, email: `${uid}@local` });
+      req.user = { id: user.id, claims: { sub: user.id } };
+      req.isAuthenticated = () => true;
+      next();
+    });
+  }
 
   // Razorpay webhook route
   app.post('/api/razorpay/webhook', express.json(), async (req, res) => {
@@ -89,6 +100,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
     console.error("Google OAuth not configured:", error);
   }
 
+  if (process.env.DEV_BYPASS_AUTH === '1') {
+    const existingHackathons = await mongoStorage.getAllHackathons();
+    if (existingHackathons.length === 0) {
+      await mongoStorage.createHackathon({
+        title: 'Sample Hackathon',
+        description: 'Local dev sample event',
+        startDate: new Date(),
+        endDate: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000),
+        registrationDeadline: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        maxTeamSize: 4,
+        registrationFee: 0,
+        status: 'upcoming',
+      });
+    }
+  }
+
   // Combined auth check - works with both Replit Auth and Google Auth
   const isAuthenticatedCombined = (req: any, res: any, next: any) => {
     if (req.isAuthenticated()) {
@@ -99,6 +126,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
     return res.status(401).json({ message: "Unauthorized" });
   };
+
+  app.get('/api/logout', (req: any, res) => {
+    req.logout(() => {
+      if (req.session) {
+        req.session.destroy(() => res.redirect('/'));
+      } else {
+        res.redirect('/');
+      }
+    });
+  });
 
   // Auth routes
   app.get('/api/auth/user', isAuthenticatedCombined, async (req: any, res) => {

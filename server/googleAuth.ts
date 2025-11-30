@@ -1,7 +1,7 @@
 import passport from "passport";
 import { Strategy as GoogleStrategy } from "passport-google-oauth20";
 import type { Express, RequestHandler } from "express";
-import { storage } from "./storage";
+import { mongoStorage } from "./mongoStorage";
 
 export async function setupGoogleAuth(app: Express) {
   const clientID = process.env.GOOGLE_CLIENT_ID;
@@ -13,11 +13,14 @@ export async function setupGoogleAuth(app: Express) {
 
   // Determine callback URL based on environment
   let callbackURL: string;
-  if (process.env.REPLIT_DOMAINS) {
+  if (process.env.GOOGLE_CALLBACK_URL) {
+    callbackURL = process.env.GOOGLE_CALLBACK_URL;
+  } else if (process.env.REPLIT_DOMAINS) {
     const domain = process.env.REPLIT_DOMAINS.split(',')[0].trim();
     callbackURL = `https://${domain}/api/auth/google/callback`;
   } else {
-    callbackURL = "http://localhost:5000/api/auth/google/callback";
+    const port = process.env.PORT || '5000';
+    callbackURL = `http://localhost:${port}/api/auth/google/callback`;
   }
 
   passport.use(
@@ -35,7 +38,7 @@ export async function setupGoogleAuth(app: Express) {
           const profileImageUrl = profile.photos?.[0]?.value;
 
           // Upsert user in database
-          const user = await storage.upsertUser({
+          const user = await mongoStorage.upsertUser({
             id: `google_${profile.id}`,
             email,
             firstName,
@@ -62,6 +65,9 @@ export async function setupGoogleAuth(app: Express) {
     )
   );
 
+  passport.serializeUser((user: any, cb) => cb(null, user));
+  passport.deserializeUser((user: any, cb) => cb(null, user));
+
   app.get(
     "/api/auth/google",
     passport.authenticate("google", {
@@ -76,6 +82,7 @@ export async function setupGoogleAuth(app: Express) {
       session: true,
     }),
     (req, res) => {
+      console.log("Google auth success", (req as any).user?.id);
       res.redirect("/");
     }
   );

@@ -1,5 +1,24 @@
 import fs from "node:fs";
 import path from "node:path";
+try {
+  const envPath = path.resolve(import.meta.dirname, "..", ".env");
+  if (fs.existsSync(envPath)) {
+    const content = fs.readFileSync(envPath, "utf-8");
+    for (const line of content.split(/\r?\n/)) {
+      if (!line || line.trim().startsWith("#")) continue;
+      const idx = line.indexOf("=");
+      if (idx === -1) continue;
+      const key = line.slice(0, idx).trim();
+      let val = line.slice(idx + 1).trim();
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+        val = val.slice(1, -1);
+      }
+      if (!(key in process.env)) process.env[key] = val;
+    }
+  }
+} catch {}
+import fs from "node:fs";
+import path from "node:path";
 import { type Server } from "node:http";
 
 import express, { type Express } from "express";

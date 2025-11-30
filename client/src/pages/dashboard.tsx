@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Calendar, Trophy, Users, Bell, ArrowRight } from "lucide-react";
 import { Link } from "wouter";
-import type { Hackathon, Registration, Notification } from "@shared/schema";
+import type { Hackathon, Registration, Notification } from "@shared/types";
 
 export default function Dashboard() {
   const { toast } = useToast();
@@ -23,7 +23,7 @@ export default function Dashboard() {
         variant: "destructive",
       });
       setTimeout(() => {
-        window.location.href = "/api/login";
+        window.location.href = "/api/auth/google";
       }, 500);
     }
   }, [isAuthenticated, authLoading, toast]);

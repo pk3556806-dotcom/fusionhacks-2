@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Trophy, Medal, Award, Users } from "lucide-react";
-import type { Team, Hackathon, User } from "@shared/schema";
+import type { Team, Hackathon, User } from "@shared/types";
 
 export default function Leaderboard() {
   const { toast } = useToast();
@@ -21,7 +21,7 @@ export default function Leaderboard() {
         variant: "destructive",
       });
       setTimeout(() => {
-        window.location.href = "/api/login";
+        window.location.href = "/api/auth/google";
       }, 500);
     }
   }, [isAuthenticated, authLoading, toast]);

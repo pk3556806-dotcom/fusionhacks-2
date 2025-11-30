@@ -28,7 +28,7 @@ import {
 import { Users, Plus, Trophy, ExternalLink, Github } from "lucide-react";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { isUnauthorizedError } from "@/lib/authUtils";
-import type { Team, Hackathon } from "@shared/schema";
+import type { Team, Hackathon } from "@shared/types";
 
 export default function Teams() {
   const { toast } = useToast();
